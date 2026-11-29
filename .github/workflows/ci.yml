@@ -1,0 +1,180 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# One run per ref; a newer push cancels the in-progress run for the same branch/PR.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least privilege: jobs only need to read the repository.
+permissions:
+  contents: read
+
+# Actions are pinned to major version tags (not commit SHAs, which could not be verified when this
+# file was written). Dependabot (.github/dependabot.yml) keeps them current; switch to full SHAs
+# with a version comment if your policy requires it.
+
+jobs:
+  backend:
+    name: Backend (typecheck, unit + integration tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: backend
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: devforge
+          POSTGRES_PASSWORD: devforge
+          POSTGRES_DB: devforge_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U devforge -d devforge_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # Throwaway database that only exists inside this job's service container.
+      DATABASE_URL: postgresql://devforge:devforge@localhost:5432/devforge_test
+      TEST_DATABASE_URL: postgresql://devforge:devforge@localhost:5432/devforge_test
+      # TEST-ONLY dummy values for CI. They are NOT secrets and must never be used anywhere else.
+      JWT_SECRET: ci-test-only-jwt-secret-not-for-production-0000000000
+      ENCRYPTION_KEY: ci-test-only-encryption-key-not-for-production-000
+      DEPLOY_DRIVER: simulate
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Apply migrations
+        run: npx prisma migrate deploy
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Integration tests
+        run: npm run test:integration
+
+  frontend:
+    name: Frontend (lint, typecheck, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      NEXT_PUBLIC_API_URL: http://localhost:5000
+      NEXT_TELEMETRY_DISABLED: 1
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      # next-env.d.ts and .next/types are gitignored, so generate them before running tsc.
+      - name: Generate Next.js types
+        run: npx next typegen
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Cache Next.js build cache
+        uses: actions/cache@v4
+        with:
+          path: frontend/.next/cache
+          key: nextjs-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}-${{ hashFiles('frontend/app/**', 'frontend/components/**', 'frontend/lib/**', 'frontend/public/**', 'frontend/*.ts', 'frontend/*.mjs') }}
+          restore-keys: |
+            nextjs-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}-
+
+      - name: Build
+        run: npm run build
+
+  docker:
+    name: Backend Docker image (build only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: backend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          file: backend/Dockerfile
+          push: false
+          tags: devforge-backend:ci
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+  security:
+    name: Security (npm audit, secret scan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history so the secret scan covers every commit, not just the tip.
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Advisory for now: existing high/critical advisories should not block every PR until they
+      # are triaged. Remove continue-on-error once the baseline is clean.
+      - name: npm audit (backend, production deps)
+        working-directory: backend
+        continue-on-error: true
+        run: npm audit --audit-level=high --omit=dev
+
+      - name: npm audit (frontend, production deps)
+        working-directory: frontend
+        continue-on-error: true
+        run: npm audit --audit-level=high --omit=dev
+
+      # gitleaks/gitleaks-action@v2 requires a paid GITLEAKS_LICENSE for repositories owned by an
+      # organization, so the MIT-licensed gitleaks CLI is run from its official image instead
+      # (no license, no token). Pin to a newer release as needed.
+      - name: Secret scan (gitleaks)
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/repo" -w /repo \
+            ghcr.io/gitleaks/gitleaks:v8.21.2 \
+            git --redact --no-banner --verbose /repo

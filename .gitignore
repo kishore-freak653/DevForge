@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.next/
+dist/
+coverage/
+npm-debug.log*
+.DS_Store
+
+# Stale Prisma output (client is generated into node_modules)
+backend/src/generated/

@@ -1,0 +1,153 @@
+name: devforge
+
+services:
+
+  devforge:
+    build:
+      context: .
+    container_name: devforge
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-devforge}:${POSTGRES_PASSWORD:-devforge}@postgres:5432/${POSTGRES_DB:-devforge}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY is required}
+      CLIENT_ORIGIN: ${CLIENT_ORIGIN:-http://localhost:3000}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GITHUB_CALLBACK_URL: ${GITHUB_CALLBACK_URL:-http://localhost:5000/api/github/callback}
+      DEPLOY_DRIVER: ${DEPLOY_DRIVER:-simulate}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:5000}
+      PROXY_ENABLED: ${PROXY_ENABLED:-false}
+      PROXY_BASE_DOMAIN: ${PROXY_BASE_DOMAIN:-localhost}
+      PROXY_NETWORK: ${PROXY_NETWORK:-devforge-proxy}
+      PROXY_TLS: ${PROXY_TLS:-false}
+      PROXY_CERT_RESOLVER: ${PROXY_CERT_RESOLVER:-letsencrypt}
+      # Deploys run in the separate `worker` service below.
+      EMBEDDED_WORKER: "false"
+    # Lets the backend run user containers via the host Docker daemon.
+    # SECURITY: socket access is root-equivalent on the host (see infrastructure/README.md).
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    # The image runs as the non-root `node` user; add the socket's group.
+    # Find it with: stat -c '%g' /var/run/docker.sock
+    group_add:
+      - "${DOCKER_GID:-0}"
+    networks:
+      - default
+      - devforge-proxy
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Executes deployments from the durable pg-boss queue. Scale with `docker compose up --scale worker=N`
+  # (no container_name so it can scale). Needs the Docker socket like the API (stop/cleanup).
+  worker:
+    build:
+      context: .
+    restart: unless-stopped
+    command: ["sh", "-c", "npm run worker"]
+    stop_grace_period: 45s
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-devforge}:${POSTGRES_PASSWORD:-devforge}@postgres:5432/${POSTGRES_DB:-devforge}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY is required}
+      CLIENT_ORIGIN: ${CLIENT_ORIGIN:-http://localhost:3000}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      GITHUB_CALLBACK_URL: ${GITHUB_CALLBACK_URL:-http://localhost:5000/api/github/callback}
+      DEPLOY_DRIVER: ${DEPLOY_DRIVER:-simulate}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:5000}
+      PROXY_ENABLED: ${PROXY_ENABLED:-false}
+      PROXY_BASE_DOMAIN: ${PROXY_BASE_DOMAIN:-localhost}
+      PROXY_NETWORK: ${PROXY_NETWORK:-devforge-proxy}
+      PROXY_TLS: ${PROXY_TLS:-false}
+      PROXY_CERT_RESOLVER: ${PROXY_CERT_RESOLVER:-letsencrypt}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      WORKER_SHUTDOWN_TIMEOUT_MS: ${WORKER_SHUTDOWN_TIMEOUT_MS:-30000}
+      RECONCILE_INTERVAL_MS: ${RECONCILE_INTERVAL_MS:-60000}
+    # SECURITY: socket access is root-equivalent on the host (see infrastructure/README.md).
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    group_add:
+      - "${DOCKER_GID:-0}"
+    networks:
+      - default
+      - devforge-proxy
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  traefik:
+    image: traefik:v3.1
+    container_name: devforge-traefik
+    restart: unless-stopped
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=devforge-proxy
+      - --entrypoints.web.address=:80
+      - --entrypoints.websecure.address=:443
+      # ACME (Let's Encrypt) resolver; only used when PROXY_TLS=true and public DNS points here.
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:-admin@example.com}
+      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge=true
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
+      - --api.dashboard=true
+      - --api.insecure=true
+    ports:
+      - "80:80"
+      - "443:443"
+      # Dashboard: local access only.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik_letsencrypt:/letsencrypt
+    networks:
+      - devforge-proxy
+
+  postgres:
+    image: postgres:17
+    container_name: devforge-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-devforge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-devforge}
+      POSTGRES_DB: ${POSTGRES_DB:-devforge}
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  cloudbeaver:
+    image: dbeaver/cloudbeaver:24.3.0
+    container_name: devforge-cloudbeaver
+    profiles: ["tools"]
+    restart: unless-stopped
+    environment:
+      CB_ADMIN_NAME: ${CB_ADMIN_NAME:-devforge}
+      CB_ADMIN_PASSWORD: ${CB_ADMIN_PASSWORD:-devforge}
+    ports:
+      - "8978:8978"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  traefik_letsencrypt:
+
+networks:
+  devforge-proxy:
+    name: devforge-proxy
+    external: false

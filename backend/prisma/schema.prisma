@@ -1,0 +1,262 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id           String   @id @default(uuid())
+  name         String
+  email        String   @unique
+  passwordHash  String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  projects     Project[]
+  auditLogs    AuditLog[]
+
+  githubAccount GitHubAccount?
+  sessions      Session[]
+}
+
+model GitHubAccount {
+  id             String   @id @default(uuid())
+
+  userId         String   @unique
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  githubUserId   String   @unique
+  githubUsername String
+  accessToken    String
+
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model Project {
+  id               String   @id @default(uuid())
+  name             String
+  description      String?
+
+  githubOwner      String
+  githubRepository String
+  githubBranch     String   @default("main")
+
+  // Push-to-deploy: GitHub webhook registered for this repo.
+  autoDeploy       Boolean  @default(false)
+  webhookSecret    String?  // encrypted with src/lib/crypto.js
+  githubWebhookId  String?
+
+  userId           String
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  environments     Environment[]
+  services         Service[]
+  deployments      Deployment[]
+  auditLogs        AuditLog[]
+
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([userId])
+}
+
+model Environment {
+  id                String   @id @default(uuid())
+  name              String
+  projectId         String
+
+  // When true, a push to the project's branch deploys REPO services into this environment.
+  autoDeploy        Boolean  @default(false)
+
+  project           Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  environmentVariables EnvironmentVariable[]
+  deployments       Deployment[]
+
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([projectId, name])
+  @@index([projectId])
+}
+
+model Service {
+  id                String   @id @default(uuid())
+  name              String
+  imageName         String?
+  containerPort     Int?
+
+  replicas          Int      @default(1)
+  deploymentStrategy String   @default("ROLLING")
+
+  healthCheckEnabled Boolean @default(true)
+  healthCheckPath   String   @default("/")
+
+  // IMAGE = run imageName as-is. REPO = build the project's GitHub repo.
+  sourceType        String   @default("IMAGE")
+  dockerfilePath    String   @default("Dockerfile")
+  buildContext      String   @default(".")
+
+  // Custom hostname routed by the reverse proxy (optional).
+  domain            String?  @unique
+
+  projectId         String
+  project            Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  dependenciesFrom  ServiceDependency[] @relation("DependencyFrom")
+  dependenciesTo    ServiceDependency[] @relation("DependencyTo")
+
+  deployments       Deployment[]
+
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([projectId, name])
+  @@index([projectId])
+}
+
+model ServiceDependency {
+  id                String  @id @default(uuid())
+
+  serviceId         String
+  dependsOnServiceId String
+
+  service           Service @relation("DependencyFrom", fields: [serviceId], references: [id], onDelete: Cascade)
+
+  dependsOnService  Service @relation("DependencyTo", fields: [dependsOnServiceId], references: [id], onDelete: Cascade)
+
+  @@unique([serviceId, dependsOnServiceId])
+  @@index([serviceId])
+  @@index([dependsOnServiceId])
+}
+
+model EnvironmentVariable {
+  id            String      @id @default(uuid())
+  key           String
+  encryptedValue String
+
+  environmentId String
+  environment   Environment @relation(fields: [environmentId], references: [id], onDelete: Cascade)
+
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@unique([environmentId, key])
+  @@index([environmentId])
+}
+
+model Deployment {
+  id                String   @id @default(uuid())
+
+  status            String
+  imageTag          String?
+
+  // MANUAL | WEBHOOK | ROLLBACK
+  trigger           String   @default("MANUAL")
+  commitSha         String?
+  commitMessage     String?
+
+  configSnapshot    Json?
+
+  projectId         String
+  serviceId         String
+  environmentId     String
+
+  project           Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  service           Service      @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  environment       Environment  @relation(fields: [environmentId], references: [id], onDelete: Cascade)
+
+  rolledBackFromId  String?
+  rolledBackFrom    Deployment? @relation("DeploymentRollback", fields: [rolledBackFromId], references: [id])
+  rollbackDeployments Deployment[] @relation("DeploymentRollback")
+
+  events            DeploymentEvent[]
+
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([projectId])
+  @@index([serviceId])
+  @@index([environmentId])
+  @@index([status])
+}
+
+model DeploymentEvent {
+  id           String   @id @default(uuid())
+
+  deploymentId String
+  type         String
+  message      String?
+  metadata     Json?
+
+  deployment   Deployment @relation(fields: [deploymentId], references: [id], onDelete: Cascade)
+
+  createdAt    DateTime @default(now())
+
+  @@index([deploymentId])
+  @@index([createdAt])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+
+  action     String
+  entityType String
+  entityId   String
+  details    Json?
+
+  userId     String
+  projectId  String?
+
+  user       User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project    Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+  @@index([projectId])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
+
+// Shared rate-limit counters (fixed window), so limits hold across API processes.
+model RateLimitBucket {
+  key       String   @id
+  count     Int      @default(0)
+  resetAt   DateTime
+
+  @@index([resetAt])
+}
+
+// GitHub X-GitHub-Delivery ids already processed (webhook dedupe across processes).
+model WebhookDelivery {
+  id         String   @id
+  projectId  String
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+
+// Refresh-token session. The access JWT is short-lived; this row makes logins revocable.
+model Session {
+  id               String    @id @default(uuid())
+  userId           String
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  refreshTokenHash String    @unique   // sha256 of the opaque refresh token
+  userAgent        String?
+  ip               String?
+
+  createdAt        DateTime  @default(now())
+  lastUsedAt       DateTime  @default(now())
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  replacedById     String?   // set when rotated; reuse of a rotated token revokes the family
+
+  @@index([userId])
+  @@index([expiresAt])
+}
