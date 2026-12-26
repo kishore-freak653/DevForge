@@ -100,6 +100,15 @@ describe("HTTP security", { skip }, () => {
     assert.equal(allowed.headers["access-control-allow-origin"], "http://localhost:3000");
     assert.equal(allowed.headers["access-control-allow-credentials"], "true");
 
+    const publicAllowed = await raw(ctx.baseUrl, "OPTIONS", "/api/projects", {
+      Origin: "https://motorconnect.site",
+      "Access-Control-Request-Method": "POST",
+      "Access-Control-Request-Headers": "content-type",
+    });
+    assert.equal(publicAllowed.status, 204);
+    assert.equal(publicAllowed.headers["access-control-allow-origin"], "https://motorconnect.site");
+    assert.equal(publicAllowed.headers["access-control-allow-credentials"], "true");
+
     const evil = await raw(ctx.baseUrl, "OPTIONS", "/api/projects", {
       Origin: "https://evil.example",
       "Access-Control-Request-Method": "POST",

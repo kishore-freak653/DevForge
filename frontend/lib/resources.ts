@@ -117,6 +117,7 @@ export interface ServiceInput {
   imageName?: string | null;
   dockerfilePath?: string;
   buildContext?: string;
+  buildArgs?: Record<string, string>;
   healthCheckPath?: string;
   domain?: string | null;
   containerPort?: number;

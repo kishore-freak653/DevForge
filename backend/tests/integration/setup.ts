@@ -14,6 +14,7 @@ import type { Server } from "node:http";
 import type { PrismaClient } from "@prisma/client";
 
 export const CLIENT_ORIGIN = "http://localhost:3000";
+const ALLOWED_CLIENT_ORIGINS = `${CLIENT_ORIGIN},https://motorconnect.site`;
 
 export const integrationEnabled = process.env.DEVFORGE_INTEGRATION === "1";
 /** Pass to describe(..., { skip }) so `npm test` reports these suites as skipped. */
@@ -32,7 +33,7 @@ if (integrationEnabled) {
     ENCRYPTION_KEY: "integration-test-encryption-key-0123456789abcdef",
     DEPLOY_DRIVER: "simulate",
     EMBEDDED_WORKER: "true",
-    CLIENT_ORIGIN,
+    CLIENT_ORIGIN: ALLOWED_CLIENT_ORIGINS,
     DEPLOY_SIMULATE_DELAY_MS: "50",
     // Only the startup pass runs during a test file; tests call runReconciliation() directly.
     RECONCILE_INTERVAL_MS: String(60 * 60_000),

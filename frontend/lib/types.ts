@@ -40,6 +40,7 @@ export interface Service {
   imageName?: string | null;
   dockerfilePath?: string | null;
   buildContext?: string | null;
+  buildArgs?: Record<string, string> | null;
   healthCheckPath?: string | null;
   domain?: string | null;
   containerPort?: number | null;

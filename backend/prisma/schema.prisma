@@ -99,6 +99,7 @@ model Service {
   sourceType        String   @default("IMAGE")
   dockerfilePath    String   @default("Dockerfile")
   buildContext      String   @default(".")
+  buildArgs         Json?
 
   // Custom hostname routed by the reverse proxy (optional).
   domain            String?  @unique

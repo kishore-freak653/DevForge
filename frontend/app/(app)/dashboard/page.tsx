@@ -44,14 +44,14 @@ export default function DashboardPage() {
       />
 
       {(projects?.length ?? 0) > 0 && (
-        <div className="relative mb-5 max-w-sm">
+        <div className="relative mb-6 max-w-sm">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search projects…"
             aria-label="Search projects"
-            className="h-9 w-full rounded-lg border border-zinc-200 bg-white pl-9 pr-3 text-sm placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 dark:border-zinc-800 dark:bg-zinc-900/60"
+            className="h-10 w-full rounded-xl border border-zinc-200/80 bg-white pl-9 pr-3 text-sm shadow-sm placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/25 dark:border-zinc-800 dark:bg-zinc-900/70"
           />
         </div>
       )}
@@ -94,7 +94,7 @@ export default function DashboardPage() {
               href={`/projects/${p.id}`}
               className="group rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
             >
-              <Card className="flex h-full flex-col p-5 transition-colors group-hover:border-zinc-300 dark:group-hover:border-zinc-700">
+              <Card className="flex h-full flex-col p-5 transition-all duration-200 group-hover:-translate-y-0.5 group-hover:border-indigo-300 group-hover:shadow-lg group-hover:shadow-zinc-900/5 dark:group-hover:border-indigo-700/70">
                 <div className="flex items-start gap-3">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500/20 to-violet-500/20 text-sm font-semibold text-indigo-600 ring-1 ring-inset ring-indigo-500/20 dark:text-indigo-300">
                     {p.name.slice(0, 1).toUpperCase()}

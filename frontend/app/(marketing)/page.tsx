@@ -113,7 +113,7 @@ export default function LandingPage() {
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Self-hosted deployment platform
             </span>
             <h1 className="mx-auto mt-6 max-w-3xl text-4xl font-semibold tracking-tight text-balance sm:text-6xl">
-              Ship your services <span className="text-indigo-500">without the platform tax</span>
+              Ship your services <span className="text-gradient">without the platform tax</span>
             </h1>
             <p className="mx-auto mt-5 max-w-xl text-base text-zinc-600 text-pretty sm:text-lg dark:text-zinc-400">
               DevForge gives you a Vercel-style workflow on your own servers — Git-connected projects, multi-service
@@ -165,7 +165,7 @@ export default function LandingPage() {
           </div>
           <div className="mt-10 grid gap-px overflow-hidden rounded-xl border border-zinc-200 bg-zinc-200 sm:grid-cols-2 lg:grid-cols-4 dark:border-zinc-800 dark:bg-zinc-800">
             {FEATURES.map(({ icon: Icon, title, body }) => (
-              <div key={title} className="bg-white p-6 dark:bg-zinc-950">
+              <div key={title} className="group bg-white p-6 transition-colors hover:bg-zinc-50/80 dark:bg-zinc-950 dark:hover:bg-zinc-900/60">
                 <Icon className="h-5 w-5 text-indigo-500" />
                 <h3 className="mt-4 text-sm font-semibold">{title}</h3>
                 <p className="mt-1.5 text-sm text-zinc-600 dark:text-zinc-400">{body}</p>

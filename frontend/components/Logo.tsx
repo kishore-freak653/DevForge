@@ -4,9 +4,27 @@ import { cn } from "@/lib/utils";
 export function LogoMark({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 32 32" className={cn("h-7 w-7", className)} aria-hidden>
-      <rect width="32" height="32" rx="8" className="fill-indigo-600" />
-      <path d="M9 22 L16 8 L23 22 Z" fill="none" stroke="white" strokeWidth="2.4" strokeLinejoin="round" />
-      <path d="M12.5 17.5 H19.5" stroke="white" strokeWidth="2.4" strokeLinecap="round" />
+      <defs>
+        <linearGradient id="devforge-mark" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#818cf8" />
+          <stop offset="1" stopColor="#4f46e5" />
+        </linearGradient>
+      </defs>
+      <rect width="32" height="32" rx="9" fill="url(#devforge-mark)" />
+      <path
+        d="M9 8.5h6.5c5.3 0 8.5 2.8 8.5 7.5s-3.2 7.5-8.5 7.5H9v-15Z"
+        fill="none"
+        stroke="white"
+        strokeWidth="2.4"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M13.5 13h2.1c2.6 0 4.1 1.1 4.1 3s-1.5 3-4.1 3h-2.1"
+        fill="none"
+        stroke="white"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }

@@ -148,6 +148,13 @@ test("service: build and routing fields", () => {
   assert.equal(ok(createServiceSchema, { name: "a", dockerfilePath: "docker/Dockerfile" }).dockerfilePath, "docker/Dockerfile");
   assert.equal(ok(createServiceSchema, { name: "a", buildContext: "." }).buildContext, ".");
   assert.equal(ok(createServiceSchema, { name: "a", buildContext: "app/" }).buildContext, "app");
+  assert.deepEqual(
+    ok(createServiceSchema, { name: "a", buildArgs: { NEXT_PUBLIC_API_URL: "https://api.example.test" } }).buildArgs,
+    { NEXT_PUBLIC_API_URL: "https://api.example.test" },
+  );
+  fails(createServiceSchema, { name: "a", buildArgs: { ACCESS_TOKEN: "placeholder" } }, "must not identify secrets");
+  fails(createServiceSchema, { name: "a", buildArgs: { PUBLIC_VALUE: 1 } }, "expected string");
+  fails(updateServiceSchema, { buildArgs: { PRIVATE_KEY: "placeholder" } }, "must not identify secrets");
   fails(createServiceSchema, { name: "a", dockerfilePath: "." }, "must point to a file");
   for (const bad of ["../x", "/abs", "C:/x", "a\\b", "~/x", "", null, "x".repeat(256)]) {
     fails(createServiceSchema, { name: "a", buildContext: bad }, "relative path inside the repository");

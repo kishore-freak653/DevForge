@@ -76,11 +76,15 @@ function unauthorizedAndClear(res: Response): HttpError {
 }
 
 /** POST /auth/register (body validated by registerSchema). */
-export const register: RequestHandler = async (_req, res) => {
+export const register: RequestHandler = async (req, res) => {
   const { name, email, password } = getBody<RegisterInput>(res);
+  const meta = clientMeta(req);
 
   const existingUser = await prisma.user.findUnique({ where: { email } });
-  if (existingUser) throw conflict(DUPLICATE_EMAIL);
+  if (existingUser) {
+    console.warn("[auth] register failed", { reason: "email_already_exists", email, ip: meta.ip });
+    throw conflict(DUPLICATE_EMAIL);
+  }
 
   const passwordHash = await argonHash(password);
   let user;
@@ -90,11 +94,16 @@ export const register: RequestHandler = async (_req, res) => {
       select: { id: true, name: true, email: true, createdAt: true },
     });
   } catch (error) {
-    if (isUniqueViolation(error)) throw conflict(DUPLICATE_EMAIL);
+    if (isUniqueViolation(error)) {
+      console.warn("[auth] register failed", { reason: "email_already_exists", email, ip: meta.ip });
+      throw conflict(DUPLICATE_EMAIL);
+    }
+    console.error("[auth] register failed", { reason: "internal_error", email, ip: meta.ip, error });
     throw error;
   }
 
   await logAudit({ userId: user.id, action: "user.register", entityType: "User", entityId: user.id });
+  console.log("[auth] register success", { userId: user.id, email: user.email, ip: meta.ip });
 
   res.status(201).json({ success: true, user });
 };
@@ -105,15 +114,29 @@ export const register: RequestHandler = async (_req, res) => {
  */
 export const login: RequestHandler = async (req, res) => {
   const raw = (req.body ?? {}) as Record<string, unknown>;
-  if (!raw.email || !raw.password) throw badRequest("Email and password are required");
+  const meta = clientMeta(req);
+  if (!raw.email || !raw.password) {
+    console.warn("[auth] login failed", { reason: "missing_credentials", ip: meta.ip });
+    throw badRequest("Email and password are required");
+  }
 
   const parsed = loginSchema.safeParse(raw);
-  if (!parsed.success) throw unauthorized(INVALID_CREDENTIALS);
+  if (!parsed.success) {
+    console.warn("[auth] login failed", {
+      reason: "invalid_credentials",
+      email: typeof raw.email === "string" ? raw.email : null,
+      ip: meta.ip,
+    });
+    throw unauthorized(INVALID_CREDENTIALS);
+  }
   const { email, password } = parsed.data;
 
   const user = await prisma.user.findUnique({ where: { email } });
   const passwordMatches = user ? await argonVerify(user.passwordHash, password) : false;
-  if (!user || !passwordMatches) throw unauthorized(INVALID_CREDENTIALS);
+  if (!user || !passwordMatches) {
+    console.warn("[auth] login failed", { reason: "invalid_credentials", email, ip: meta.ip });
+    throw unauthorized(INVALID_CREDENTIALS);
+  }
 
   const { session, refreshToken } = await createSession({
     userId: user.id,
@@ -128,6 +151,12 @@ export const login: RequestHandler = async (req, res) => {
     entityType: "User",
     entityId: user.id,
     details: { sessionId: session.id },
+  });
+  console.log("[auth] login success", {
+    userId: user.id,
+    sessionId: session.id,
+    email: user.email,
+    ip: meta.ip,
   });
 
   res.json({ success: true, user: { id: user.id, name: user.name, email: user.email } });

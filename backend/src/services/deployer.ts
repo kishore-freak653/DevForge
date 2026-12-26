@@ -6,7 +6,7 @@ import { prisma } from "../lib/prisma.js";
 import { decrypt, isEncrypted } from "../lib/crypto.js";
 import { formatEnvFile, withTempSecretFile } from "../lib/secretFiles.js";
 import * as deploymentEvents from "./deploymentEvents.js";
-import { buildImage, slugify } from "./builder.js";
+import { buildImage, normalizeBuildArgs, slugify } from "./builder.js";
 import type { RoutingContext } from "./routing.js";
 
 export type DeployDriver = "simulate" | "docker";
@@ -64,6 +64,7 @@ type ServiceSnapshot = Pick<
   | "sourceType"
   | "dockerfilePath"
   | "buildContext"
+  | "buildArgs"
 >;
 
 interface DeployConfig {
@@ -77,6 +78,7 @@ interface DeployConfig {
   sourceType: "REPO" | "IMAGE";
   dockerfilePath: string;
   buildContext: string;
+  buildArgs: Record<string, string>;
 }
 
 /** A started container (also stored in event metadata, hence a JSON-compatible type alias). */
@@ -282,6 +284,7 @@ function resolveConfig(deployment: RunDeploymentRow): DeployConfig {
     sourceType: pick("sourceType") === "REPO" ? "REPO" : "IMAGE",
     dockerfilePath: pick("dockerfilePath") || "Dockerfile",
     buildContext: pick("buildContext") || ".",
+    buildArgs: normalizeBuildArgs(pick("buildArgs")),
   };
 }
 
@@ -328,7 +331,7 @@ async function listContainersForDeployment(deploymentId: string): Promise<string
   const result = await run("docker", ["ps", "-aq", "--filter", `label=devforge.deployment=${deploymentId}`], {
     timeoutMs: 30_000,
   });
-  if (result.code !== 0) return [];
+  if (result.code !== 0) throw new Error(`docker ps failed: ${truncateLine(result.stderr.trim())}`);
   return result.stdout.split(/\s+/).filter(Boolean);
 }
 
@@ -342,8 +345,45 @@ export async function removeContainersForDeployment(deploymentId: string): Promi
   const result = await removeContainers(ids);
   if (result.code !== 0) {
     await logError(deploymentId, `Failed to remove containers: ${truncateLine(result.stderr || "")}`);
+    throw new Error(`Failed to remove containers for deployment ${deploymentId}`);
   }
   return ids.length;
+}
+
+export function getContainerResourceArgs({
+  memory = process.env.DEPLOY_CONTAINER_MEMORY,
+  cpus = process.env.DEPLOY_CONTAINER_CPUS,
+  pidsLimit = process.env.DEPLOY_CONTAINER_PIDS_LIMIT,
+}: {
+  memory?: string;
+  cpus?: string;
+  pidsLimit?: string;
+} = {}): string[] {
+  const args: string[] = [];
+  if (memory) {
+    if (!/^[1-9]\d*(?:b|k|m|g)?$/i.test(memory)) throw new Error("Invalid DEPLOY_CONTAINER_MEMORY");
+    args.push("--memory", memory);
+  }
+  if (cpus) {
+    const value = Number(cpus);
+    if (!Number.isFinite(value) || value <= 0 || value > 256) throw new Error("Invalid DEPLOY_CONTAINER_CPUS");
+    args.push("--cpus", cpus);
+  }
+  if (pidsLimit) {
+    const value = Number(pidsLimit);
+    if (!Number.isInteger(value) || value < 1 || value > 32768) {
+      throw new Error("Invalid DEPLOY_CONTAINER_PIDS_LIMIT");
+    }
+    args.push("--pids-limit", pidsLimit);
+  }
+  return args;
+}
+
+export function getPublishedPortArgs(
+  containerPort: number | null,
+  proxyEnabled = process.env.PROXY_ENABLED === "true",
+): string[] {
+  return containerPort && !proxyEnabled ? ["-p", String(containerPort)] : [];
 }
 
 /**
@@ -480,7 +520,13 @@ async function runDocker(deployment: RunDeploymentRow, ctx: RunContext): Promise
     try {
       image = await buildImage({
         deployment,
-        service: { ...deployment.service, name: config.serviceName, dockerfilePath: config.dockerfilePath, buildContext: config.buildContext },
+        service: {
+          ...deployment.service,
+          name: config.serviceName,
+          dockerfilePath: config.dockerfilePath,
+          buildContext: config.buildContext,
+          buildArgs: config.buildArgs,
+        },
         project: deployment.project,
         userId: deployment.project.userId,
         commitSha: deployment.commitSha || null,
@@ -552,9 +598,10 @@ async function runDocker(deployment: RunDeploymentRow, ctx: RunContext): Promise
       "--label", `devforge.deployment=${id}`,
       "--label", `devforge.service=${deployment.serviceId}`,
       "--label", `devforge.environment=${deployment.environmentId}`,
+      ...getContainerResourceArgs(),
       ...routingArgs,
     ];
-    if (config.containerPort) args.push("-p", String(config.containerPort));
+    args.push(...getPublishedPortArgs(config.containerPort));
 
     await log(id, `docker run ${name} (${image})`);
     // Decrypted values go through a 0600 temp file (docker reads it client-side when `docker run`
@@ -842,25 +889,12 @@ async function readStatus(deploymentId: string): Promise<string | null> {
   return row?.status ?? null;
 }
 
-async function isJobStillActive(deploymentId: string): Promise<boolean> {
-  try {
-    const { isDeploymentJobActive } = await import("../lib/queue.js");
-    return await isDeploymentJobActive(deploymentId);
-  } catch (error) {
-    console.error("Unable to check deployment job state:", error);
-    return true; // Unknown: assume a worker still owns it and leave it to the reconciler.
-  }
-}
-
 /**
  * Stops a deployment from any process.
  * - Run is local: abort it, remove its containers, set STOPPED.
- * - RUNNING (no run in progress anywhere): remove containers by label, set STOPPED.
+ * - RUNNING or active in another process: ask a worker to stop it and wait for confirmation.
  * - QUEUED: set STOPPED now (the worker skips jobs whose deployment is no longer QUEUED) and
  *   broadcast stop in case a worker picked it up at the same moment.
- * - In progress in another process: broadcast "deployment.stop" so the owning worker aborts it and
- *   wait up to DEPLOY_STOP_WAIT_MS for it. If it is still active and no pg-boss job is active for
- *   it (orphan), finalise here.
  */
 export async function stopDeployment(deploymentId: string): Promise<void> {
   const ctx = activeRuns.get(deploymentId);
@@ -869,40 +903,52 @@ export async function stopDeployment(deploymentId: string): Promise<void> {
   const status = await readStatus(deploymentId);
   if (!status) return;
 
-  if (status === "RUNNING") {
-    await finalizeStopped(deploymentId);
-    return;
-  }
-
   if (status === "QUEUED") {
     await setStatus(deploymentId, "STOPPED", "Deployment stopped before it started");
     await publishStop(deploymentId);
     return;
   }
 
-  if (!ACTIVE_STATUSES.includes(status)) return;
-
-  await publishStop(deploymentId);
+  if (status !== "RUNNING" && !ACTIVE_STATUSES.includes(status)) return;
+  if (!(await publishStop(deploymentId))) {
+    throw new Error("Unable to send deployment stop request to the worker");
+  }
   const deadline = Date.now() + STOP_WAIT_MS;
   while (Date.now() < deadline) {
     await sleep(250);
     const current = await readStatus(deploymentId);
-    if (!current || !ACTIVE_STATUSES.includes(current)) return;
+    if (!current || current === "STOPPED" || (!ACTIVE_STATUSES.includes(current) && current !== "RUNNING")) return;
   }
-  if (!(await isJobStillActive(deploymentId))) {
-    await logError(deploymentId, "No worker owns this deployment; stopping it directly");
-    await finalizeStopped(deploymentId);
-  }
+  throw new Error(`Worker did not confirm stop for deployment ${deploymentId}`);
 }
 
-/** Handles a cross-process control message; acts only on runs local to this process. */
+/** Handles cross-process stop requests; only workers own Docker cleanup. */
 export async function handleControlMessage(message: deploymentEvents.ControlMessage | null | undefined): Promise<void> {
-  if (!message || message.type !== STOP_CONTROL_TYPE || typeof message.deploymentId !== "string") return;
-  const ctx = activeRuns.get(message.deploymentId);
-  if (!ctx) return;
+  const deploymentId = message?.deploymentId;
+  if (!message || message.type !== STOP_CONTROL_TYPE || typeof deploymentId !== "string") return;
+  const ctx = activeRuns.get(deploymentId);
   try {
-    await stopLocalRun(message.deploymentId, ctx);
+    if (ctx) {
+      await stopLocalRun(deploymentId, ctx);
+      return;
+    }
+
+    await prisma.$transaction(
+      async (tx) => {
+        const locks = await tx.$queryRaw<{ locked: boolean }[]>`
+          SELECT pg_try_advisory_xact_lock(hashtext(${`devforge:stop:${deploymentId}`})) AS locked
+        `;
+        if (!locks[0]?.locked) return;
+        const deployment = await tx.deployment.findUnique({
+          where: { id: deploymentId },
+          select: { status: true },
+        });
+        if (deployment?.status === "RUNNING") await finalizeStopped(deploymentId);
+      },
+      { maxWait: 10_000, timeout: 90_000 },
+    );
   } catch (error) {
-    console.error(`Unable to stop deployment ${message.deploymentId}:`, error);
+    console.error(`Unable to stop deployment ${deploymentId}:`, error);
+    throw error;
   }
 }

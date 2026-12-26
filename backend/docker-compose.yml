@@ -15,7 +15,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-devforge}:${POSTGRES_PASSWORD:-devforge}@postgres:5432/${POSTGRES_DB:-devforge}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY is required}
-      CLIENT_ORIGIN: ${CLIENT_ORIGIN:-http://localhost:3000}
+      CLIENT_ORIGIN: ${CLIENT_ORIGIN:-http://localhost:3000,https://motorconnect.site}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
       GITHUB_CALLBACK_URL: ${GITHUB_CALLBACK_URL:-http://localhost:5000/api/github/callback}
@@ -28,14 +28,6 @@ services:
       PROXY_CERT_RESOLVER: ${PROXY_CERT_RESOLVER:-letsencrypt}
       # Deploys run in the separate `worker` service below.
       EMBEDDED_WORKER: "false"
-    # Lets the backend run user containers via the host Docker daemon.
-    # SECURITY: socket access is root-equivalent on the host (see infrastructure/README.md).
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    # The image runs as the non-root `node` user; add the socket's group.
-    # Find it with: stat -c '%g' /var/run/docker.sock
-    group_add:
-      - "${DOCKER_GID:-0}"
     networks:
       - default
       - devforge-proxy
@@ -44,7 +36,7 @@ services:
         condition: service_healthy
 
   # Executes deployments from the durable pg-boss queue. Scale with `docker compose up --scale worker=N`
-  # (no container_name so it can scale). Needs the Docker socket like the API (stop/cleanup).
+  # (no container_name so it can scale). Only workers receive the host Docker socket.
   worker:
     build:
       context: .
@@ -56,7 +48,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-devforge}:${POSTGRES_PASSWORD:-devforge}@postgres:5432/${POSTGRES_DB:-devforge}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY is required}
-      CLIENT_ORIGIN: ${CLIENT_ORIGIN:-http://localhost:3000}
+      CLIENT_ORIGIN: ${CLIENT_ORIGIN:-http://localhost:3000,https://motorconnect.site}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
       GITHUB_CALLBACK_URL: ${GITHUB_CALLBACK_URL:-http://localhost:5000/api/github/callback}
@@ -70,6 +62,9 @@ services:
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
       WORKER_SHUTDOWN_TIMEOUT_MS: ${WORKER_SHUTDOWN_TIMEOUT_MS:-30000}
       RECONCILE_INTERVAL_MS: ${RECONCILE_INTERVAL_MS:-60000}
+      DEPLOY_CONTAINER_MEMORY: ${DEPLOY_CONTAINER_MEMORY:-}
+      DEPLOY_CONTAINER_CPUS: ${DEPLOY_CONTAINER_CPUS:-}
+      DEPLOY_CONTAINER_PIDS_LIMIT: ${DEPLOY_CONTAINER_PIDS_LIMIT:-}
     # SECURITY: socket access is root-equivalent on the host (see infrastructure/README.md).
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

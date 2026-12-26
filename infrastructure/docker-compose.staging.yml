@@ -1,0 +1,187 @@
+name: devforge-staging
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${STAGING_POSTGRES_USER:?set STAGING_POSTGRES_USER}
+      POSTGRES_PASSWORD: ${STAGING_POSTGRES_PASSWORD:?set STAGING_POSTGRES_PASSWORD}
+      POSTGRES_DB: devforge_staging
+    volumes:
+      - devforge_staging_postgres:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${STAGING_PG_PORT:-15433}:5432"
+    networks:
+      staging-data:
+      staging-proxy:
+        aliases:
+          - devforge-staging-postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  migrate:
+    image: devforge-staging-backend:local
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    command: ["npx", "prisma", "migrate", "deploy"]
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${STAGING_DATABASE_URL:?set STAGING_DATABASE_URL}
+    networks:
+      - staging-data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    image: devforge-staging-backend:local
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      DATABASE_URL: ${STAGING_DATABASE_URL:?set STAGING_DATABASE_URL}
+      JWT_SECRET: ${STAGING_JWT_SECRET:?set STAGING_JWT_SECRET}
+      ENCRYPTION_KEY: ${STAGING_ENCRYPTION_KEY:?set STAGING_ENCRYPTION_KEY}
+      CLIENT_ORIGIN: ${STAGING_CLIENT_ORIGIN:-http://localhost:13000}
+      PUBLIC_API_URL: ${STAGING_PUBLIC_API_URL:-http://localhost:15000}
+      DEPLOY_DRIVER: docker
+      EMBEDDED_WORKER: "false"
+      PROXY_ENABLED: "true"
+      PROXY_BASE_DOMAIN: ${STAGING_BASE_DOMAIN:-localhost}
+      PROXY_NETWORK: devforge-staging-proxy
+      PROXY_TLS: ${STAGING_PROXY_TLS:-false}
+      PROXY_CERT_RESOLVER: staging
+      TRUST_PROXY: "false"
+    ports:
+      - "127.0.0.1:${STAGING_API_PORT:-15000}:5000"
+    networks:
+      - staging-data
+      - staging-control
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    mem_limit: ${STAGING_API_MEMORY_LIMIT:-1g}
+    cpus: ${STAGING_API_CPU_LIMIT:-1}
+
+  worker:
+    image: devforge-staging-backend:local
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    command: ["npm", "run", "worker"]
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 45s
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${STAGING_DATABASE_URL:?set STAGING_DATABASE_URL}
+      JWT_SECRET: ${STAGING_JWT_SECRET:?set STAGING_JWT_SECRET}
+      ENCRYPTION_KEY: ${STAGING_ENCRYPTION_KEY:?set STAGING_ENCRYPTION_KEY}
+      DEPLOY_DRIVER: docker
+      WORKER_CONCURRENCY: ${STAGING_WORKER_CONCURRENCY:-1}
+      WORKER_SHUTDOWN_TIMEOUT_MS: ${STAGING_WORKER_SHUTDOWN_TIMEOUT_MS:-30000}
+      DEPLOY_CONTAINER_MEMORY: ${STAGING_DEPLOY_CONTAINER_MEMORY:-512m}
+      DEPLOY_CONTAINER_CPUS: ${STAGING_DEPLOY_CONTAINER_CPUS:-1}
+      DEPLOY_CONTAINER_PIDS_LIMIT: ${STAGING_DEPLOY_CONTAINER_PIDS_LIMIT:-256}
+      PROXY_ENABLED: "true"
+      PROXY_BASE_DOMAIN: ${STAGING_BASE_DOMAIN:-localhost}
+      PROXY_NETWORK: devforge-staging-proxy
+      PROXY_TLS: ${STAGING_PROXY_TLS:-false}
+      PROXY_CERT_RESOLVER: staging
+      RECONCILE_INTERVAL_MS: ${STAGING_RECONCILE_INTERVAL_MS:-60000}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    group_add:
+      - "${DOCKER_GID:-0}"
+    networks:
+      - staging-data
+      - staging-proxy
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    mem_limit: ${STAGING_WORKER_MEMORY_LIMIT:-1g}
+    cpus: ${STAGING_WORKER_CPU_LIMIT:-1}
+
+  frontend:
+    image: devforge-staging-frontend:local
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${STAGING_PUBLIC_API_URL:-http://localhost:15000}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: 0.0.0.0
+    ports:
+      - "127.0.0.1:${STAGING_FRONTEND_PORT:-13000}:3000"
+    networks:
+      - staging-control
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    mem_limit: ${STAGING_FRONTEND_MEMORY_LIMIT:-1g}
+    cpus: ${STAGING_FRONTEND_CPU_LIMIT:-1}
+
+  traefik:
+    image: traefik:v3.6.1
+    restart: unless-stopped
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=devforge-staging-proxy
+      - --entrypoints.web.address=:80
+      - --entrypoints.websecure.address=:443
+      - --certificatesresolvers.staging.acme.email=${STAGING_ACME_EMAIL:-staging@example.invalid}
+      - --certificatesresolvers.staging.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.staging.acme.httpchallenge=true
+      - --certificatesresolvers.staging.acme.httpchallenge.entrypoint=web
+      - --api.dashboard=false
+    ports:
+      - "127.0.0.1:${STAGING_HTTP_PORT:-18080}:80"
+      - "127.0.0.1:${STAGING_HTTPS_PORT:-18443}:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - devforge_staging_letsencrypt:/letsencrypt
+    networks:
+      - staging-proxy
+    mem_limit: ${STAGING_TRAEFIK_MEMORY_LIMIT:-256m}
+    cpus: ${STAGING_TRAEFIK_CPU_LIMIT:-0.5}
+
+volumes:
+  devforge_staging_postgres:
+    name: devforge-staging-postgres
+  devforge_staging_letsencrypt:
+    name: devforge-staging-letsencrypt
+
+networks:
+  staging-data:
+    name: devforge-staging-data
+    internal: true
+  staging-control:
+    name: devforge-staging-control
+  staging-proxy:
+    name: devforge-staging-proxy

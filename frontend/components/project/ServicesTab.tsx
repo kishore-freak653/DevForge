@@ -27,6 +27,7 @@ import { SegmentedControl } from "../ui/SegmentedControl";
 import { Select } from "../ui/Select";
 import { SkeletonCard } from "../ui/Skeleton";
 import { Switch } from "../ui/Switch";
+import { Textarea } from "../ui/Textarea";
 import { useToast } from "../ui/Toast";
 import { DependencyGraph } from "./DependencyGraph";
 
@@ -67,6 +68,7 @@ interface FormState {
   imageName: string;
   dockerfilePath: string;
   buildContext: string;
+  buildArgs: string;
   healthCheckPath: string;
   domain: string;
   containerPort: string;
@@ -82,6 +84,7 @@ function toForm(s?: Service | null): FormState {
     imageName: s?.imageName ?? "",
     dockerfilePath: s?.dockerfilePath || "Dockerfile",
     buildContext: s?.buildContext || ".",
+    buildArgs: JSON.stringify(s?.buildArgs ?? {}, null, 2),
     healthCheckPath: s?.healthCheckPath || "/",
     domain: s?.domain ?? "",
     containerPort: s?.containerPort != null ? String(s.containerPort) : "",
@@ -96,6 +99,7 @@ const SERVICE_FIELDS = [
   "imageName",
   "dockerfilePath",
   "buildContext",
+  "buildArgs",
   "containerPort",
   "replicas",
   "healthCheckPath",
@@ -153,6 +157,35 @@ function ServiceDrawer({
     const buildContext = form.buildContext.trim() || ".";
     if (isRepo && RELATIVE_PATH_RE.test(dockerfilePath)) errs.dockerfilePath = "Use a path relative to the repo root";
     if (isRepo && RELATIVE_PATH_RE.test(buildContext)) errs.buildContext = "Use a path relative to the repo root";
+    const buildArgs: Record<string, string> = {};
+    if (isRepo) {
+      try {
+        const parsed: unknown = JSON.parse(form.buildArgs || "{}");
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          errs.buildArgs = "Build arguments must be a JSON object of string values";
+        } else {
+          const entries = Object.entries(parsed);
+          if (entries.length > 32) errs.buildArgs = "Use no more than 32 build arguments";
+          for (const [key, value] of entries) {
+            if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(key)) {
+              errs.buildArgs = "Build argument names must use letters, numbers, and underscores";
+              break;
+            }
+            if (/(secret|password|token|credential|private|passphrase|(?:api|access)[_-]?key|auth)/i.test(key)) {
+              errs.buildArgs = "Build argument names must not identify secrets; use runtime environment variables for secrets";
+              break;
+            }
+            if (typeof value !== "string" || value.length > 4096 || /[\x00-\x1f\x7f]/.test(value)) {
+              errs.buildArgs = "Build argument values must be safe strings of 4096 characters or fewer";
+              break;
+            }
+            buildArgs[key] = value;
+          }
+        }
+      } catch {
+        errs.buildArgs = "Enter build arguments as a valid JSON object";
+      }
+    }
     const healthCheckPath = form.healthCheckPath.trim() || "/";
     if (!healthCheckPath.startsWith("/")) errs.healthCheckPath = "Path must start with /";
     else if (/\s/.test(healthCheckPath)) errs.healthCheckPath = "Path can't contain spaces";
@@ -168,6 +201,7 @@ function ServiceDrawer({
       name: form.name.trim(),
       sourceType: form.sourceType,
       ...(isRepo ? { dockerfilePath, buildContext } : { imageName: form.imageName.trim() || undefined }),
+      ...(isRepo ? { buildArgs } : {}),
       healthCheckPath,
       domain: domain || null,
       containerPort: port,
@@ -303,6 +337,15 @@ function ServiceDrawer({
               />
             </div>
             <p className="text-xs text-zinc-500">Paths are relative to the repository root.</p>
+            <Textarea
+              label="Docker build arguments (JSON)"
+              value={form.buildArgs}
+              onChange={(e) => set("buildArgs", e.target.value)}
+              error={errors.buildArgs}
+              hint="Public build-time values only. Build arguments may be retained in image metadata; never put secrets here. Use environment variables for runtime secrets."
+              spellCheck={false}
+              className="font-mono text-xs"
+            />
           </div>
         )}
         <div className="grid grid-cols-2 gap-4">

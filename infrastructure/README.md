@@ -9,8 +9,10 @@ DevForge deploys services as Docker containers on the same host as the backend.
 - A deployment targets one service in one environment. It runs `docker pull <image>`, then starts
   `replicas` containers named `devforge-<service>-<environment>-<id>[-n]`, with `--restart unless-stopped`,
   the label `devforge.deployment=<deploymentId>`, and the environment's variables decrypted and passed as `-e`.
-- If the service has a `containerPort`, it is published to a random host port (`-p <containerPort>`).
-  Health checks call `http://localhost:<hostPort>/` and count any response below 500 as healthy, for up to 30s.
+- If the service has a `containerPort`, it is published to a random host port only when Traefik routing is
+  disabled. With `PROXY_ENABLED=true`, containers join the configured proxy network and are not also
+  exposed through random host ports. Health checks probe the configured `healthCheckPath` over that network;
+  without proxy routing they use the random host port. Responses below HTTP 500 count as healthy, for up to 30s.
 - ROLLING strategy: the new containers start and pass health checks before the previous RUNNING
   deployment's containers are removed. Any other strategy removes the old containers first.
   If the new deployment fails, its containers are removed and the previous one keeps running.
@@ -23,6 +25,9 @@ DevForge deploys services as Docker containers on the same host as the backend.
 | `DEPLOY_DRIVER` | auto | `simulate` forces the simulated driver; `docker` forces Docker. If unset, Docker is used when reachable, otherwise the simulated driver. |
 | `DEPLOY_HEALTH_TIMEOUT_MS` | `30000` | Health check timeout per container. |
 | `DEPLOY_SIMULATE_DELAY_MS` | `800` | Step delay for the simulated driver. |
+| `DEPLOY_CONTAINER_MEMORY` | unset | Optional Docker memory cap for each deployed container (for example `512m`). |
+| `DEPLOY_CONTAINER_CPUS` | unset | Optional Docker CPU quota for each deployed container (for example `1`). |
+| `DEPLOY_CONTAINER_PIDS_LIMIT` | unset | Optional process limit for each deployed container. |
 
 ## Deployment worker
 
@@ -37,15 +42,76 @@ DevForge deploys services as Docker containers on the same host as the backend.
   cannot create two in-progress deployments for the same target. The job is enqueued after commit; if that
   fails the deployment is marked FAILED ("Unable to queue deployment") and the API answers 503.
 - A worker skips a job whose deployment is no longer QUEUED (e.g. stopped while waiting).
-- Every worker container needs the Docker socket (same as the API, which still removes containers on stop).
+- Only the worker needs the read/write Docker socket. The API requests stop/cleanup through PostgreSQL
+  control messages and does not mount the socket. Traefik uses a read-only socket mount; read-only does
+  not restrict Docker API operations.
 - `WORKER_CONCURRENCY` (default 2), `WORKER_SHUTDOWN_TIMEOUT_MS` (30000), `RECONCILE_INTERVAL_MS` (60000).
 
 ## Limitations
 
-- Single host and single backend process: live event streaming uses an in-process emitter, and deployments
-  that are in progress when the backend restarts are marked FAILED the next time someone deploys that service.
-- No image builds yet: the image must already exist in a registry or locally.
-- Containers on the host are not reconciled with the database at startup.
+- Single Docker host; the worker, build directory, images, and deployed containers are local to that host.
+- `REPO` services are cloned from GitHub and built with Docker. Deployments in progress after a worker crash
+  are reconciled and marked failed; they are not retried automatically.
+- Service dependencies are stored but do not sequence deployments or wait for dependency readiness.
+- Runtime resource caps are optional and set at the worker level, not per service. Set them for staging
+  workloads and keep deployment access limited to trusted operators.
+
+## Repository builds and monorepos
+
+For `REPO` services, configure `dockerfilePath` and `buildContext` relative to the repository root. For
+example, a monorepo can build the backend with `backend/Dockerfile` and context `backend`, and the frontend
+with `frontend/Dockerfile` and context `frontend`. `frontend/Dockerfile` uses the `NEXT_PUBLIC_API_URL`
+build argument; set it in that frontend service's build arguments because Next.js embeds `NEXT_PUBLIC_*`
+values during `next build`.
+
+Build arguments are distinct from environment variables injected into running containers. They are stored
+as service configuration and passed to `docker build`; values are redacted from captured build output.
+Build arguments can be retained in image metadata and must contain public, non-secret configuration only.
+Names that suggest secrets (for example `*_TOKEN`, `*_PASSWORD`, or `*_KEY`) are rejected. Use encrypted
+environment variables for runtime secrets.
+
+The worker's `WORKER_CONCURRENCY` bounds the number of simultaneous builds and deployments per worker.
+For a staging host, keep one worker and set concurrency to `1`; adding workers multiplies that limit.
+
+## Isolated staging infrastructure
+
+`infrastructure/docker-compose.staging.yml` provides a separate PostgreSQL database and persistent volume,
+a private data network, a loopback-published control network, a dedicated proxy network, a standalone deployment worker, the staging API and
+frontend, and Traefik. PostgreSQL is published only on a configurable localhost port for disposable
+integration-test databases. The database also joins the staging proxy network because the current service
+runner attaches deployed containers to one configured proxy network; consequently, only trusted staging
+deployments should be allowed on that host.
+
+The staging Compose file mounts the Docker socket only into the worker, binds API, frontend, PostgreSQL, and
+Traefik ports to loopback, disables the Traefik dashboard, and defaults to one deployment at a time with CPU,
+memory, and PID caps on deployed containers. The worker's socket remains host-root-equivalent. Use a dedicated
+VM and do not expose the staging ingress beyond a VPN or an independently enforced allowlist. HTTPS/ACME
+requires public DNS and reachable HTTP-01 challenge traffic; leave it disabled for localhost testing.
+
+Create a local, ignored root `.env.staging` file containing freshly generated `STAGING_POSTGRES_USER`,
+`STAGING_POSTGRES_PASSWORD`, `STAGING_DATABASE_URL`, `STAGING_JWT_SECRET`, and `STAGING_ENCRYPTION_KEY`.
+Use a URL-safe database password and point the database URL at `postgres:5432/devforge_staging`.
+`STAGING_DATABASE_URL` is used by both the API and worker. The default localhost ports are frontend `13000`,
+API `15000`, PostgreSQL `15433`, and Traefik `18080`/`18443`; choose different free ports if needed.
+Build-time `STAGING_PUBLIC_API_URL` must match the browser-reachable API URL (default
+`http://localhost:15000`). Start the complete control plane from the repository root using the separate
+Compose project:
+
+```powershell
+docker compose --project-name devforge-staging --env-file .env.staging -f infrastructure/docker-compose.staging.yml up -d --build
+docker compose --project-name devforge-staging --env-file .env.staging -f infrastructure/docker-compose.staging.yml ps
+```
+
+Open the UI at `http://localhost:13000`; the API health endpoint is `http://localhost:15000/health`. The
+standalone worker consumes the staging instance's own deployment queue and is the only DevForge service
+with read/write socket access. Traefik listens at `http://localhost:18080` and `https://localhost:18443`;
+deployed URLs omit the nonstandard host port, so use a local Host-header request against port 18080 when
+validating dynamic routes without changing the existing port-80 service.
+
+For integration tests, create a separate disposable database named `devforge_staging_test` in the staging
+PostgreSQL instance, migrate it with `prisma migrate deploy`, and set `TEST_DATABASE_URL` to
+`localhost:15433/devforge_staging_test`. Integration tests truncate tables in that database; never point
+them at `devforge_staging`.
 
 ## Routing & domains (Traefik)
 
@@ -85,14 +151,13 @@ Keep `PROXY_BASE_DOMAIN=localhost`. Browsers resolve `*.localhost` to 127.0.0.1,
 
 ### Docker socket access (security tradeoff)
 
-Both the backend (read-write, to run containers) and Traefik (read-only, to watch labels) mount
-`/var/run/docker.sock`. Access to the Docker socket is equivalent to root on the host: anyone who compromises
-the backend can start privileged containers. Even `:ro` does not restrict the Docker API, only the file mount.
-Mitigations: run DevForge on a dedicated host/VM, keep the Traefik dashboard on loopback, or put a
-socket proxy (e.g. one that only allows the required API endpoints) in front of the daemon.
+The deployment worker (read-write) and Traefik (read-only) mount `/var/run/docker.sock`; the public API
+does not. Access to the Docker socket is equivalent to root on the host: anyone who compromises the worker
+can control the daemon. Even `:ro` does not restrict the Docker API, only the file mount. Use a dedicated
+host/VM, keep staging ingress private, and consider a Docker API socket proxy with an allowlist.
 
-The backend image runs as the non-root `node` user and has `git` and `docker-cli` installed. To use the
-socket, its group must be added to the container: set `DOCKER_GID` to the socket's group id
+The backend image runs as the non-root `node` user and has `git`, `docker-cli`, and `docker-cli-buildx` installed. To use the
+worker socket, its group must be added to the container: set `DOCKER_GID` to the socket's group id
 (`stat -c '%g' /var/run/docker.sock`, often `999` or the `docker` group on Linux). Compose passes it via
 `group_add`. The default `0` (root group) works with Docker Desktop, where the socket is owned by `root:root`.
 
@@ -104,5 +169,8 @@ socket, its group must be added to the container: set `DOCKER_GID` to the socket
 | `PROXY_TLS` | `false` | `true` uses `websecure` + ACME certificates and `https` URLs |
 | `PROXY_CERT_RESOLVER` | `letsencrypt` | Traefik certificate resolver name |
 | `ACME_EMAIL` | - | Let's Encrypt account email (compose, Traefik) |
-| `DOCKER_GID` | `0` | Group id of the Docker socket, added to the backend container (compose) |
+| `DOCKER_GID` | `0` | Group id of the Docker socket, added to the worker container (compose) |
 | `PUBLIC_API_URL` | `http://localhost:5000` | Public URL of the API |
+| `DEPLOY_CONTAINER_MEMORY` | unset | Optional per-container memory limit |
+| `DEPLOY_CONTAINER_CPUS` | unset | Optional per-container CPU limit |
+| `DEPLOY_CONTAINER_PIDS_LIMIT` | unset | Optional per-container PID limit |

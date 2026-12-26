@@ -219,6 +219,7 @@ describe("projects and nested resources", { skip }, () => {
       containerPort: 8080,
       sourceType: " repo ",
       dockerfilePath: "./docker/Dockerfile",
+      buildArgs: { NEXT_PUBLIC_API_URL: "https://api.example.test" },
       domain: "API.Example.com.",
     });
     assert.equal(created.status, 201, created.text);
@@ -226,6 +227,7 @@ describe("projects and nested resources", { skip }, () => {
     assert.equal(service.sourceType, "REPO");
     assert.equal(service.dockerfilePath, "docker/Dockerfile");
     assert.equal(service.buildContext, ".");
+    assert.deepEqual(service.buildArgs, { NEXT_PUBLIC_API_URL: "https://api.example.test" });
     assert.equal(service.domain, "api.example.com");
     assert.equal(service.replicas, 1);
     assert.equal(service.deploymentStrategy, "ROLLING");
@@ -249,11 +251,16 @@ describe("projects and nested resources", { skip }, () => {
     assert.equal(domainConflict.status, 409);
     assert.equal(domainConflict.body.error, "Domain already in use");
 
-    const patched = await c.patch(`${base}/${service.id}`, { replicas: 3, domain: null });
+    const patched = await c.patch(`${base}/${service.id}`, {
+      replicas: 3,
+      domain: null,
+      buildArgs: { NEXT_PUBLIC_API_URL: "https://new-api.example.test" },
+    });
     assert.equal(patched.status, 200);
     assert.equal(patched.body.service.replicas, 3);
     assert.equal(patched.body.service.domain, null);
     assert.equal(patched.body.service.containerPort, 8080);
+    assert.deepEqual(patched.body.service.buildArgs, { NEXT_PUBLIC_API_URL: "https://new-api.example.test" });
 
     const put = await c.put(`${base}/${service.id}`, { healthCheckPath: "/healthz" });
     assert.equal(put.status, 200);

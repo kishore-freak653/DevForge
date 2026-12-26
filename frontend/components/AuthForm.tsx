@@ -88,7 +88,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
           {isLogin ? "Log in to manage your deployments." : "Start shipping services in minutes."}
         </p>
       </div>
-      <div className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900/50">
+      <div className="rounded-2xl border border-zinc-200/80 bg-white p-6 shadow-xl shadow-zinc-900/5 dark:border-zinc-800 dark:bg-zinc-900/70 dark:shadow-black/20">
         <form onSubmit={onSubmit} noValidate className="space-y-4">
           {formError && (
             <div

@@ -31,6 +31,9 @@ app.use(cors({
     callback(null, !origin || allowedOrigins.includes(origin));
   },
   credentials: true,
+  methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+  optionsSuccessStatus: 204,
 }));
 // Origin/Referer + JSON content-type checks for unsafe methods. /webhooks/* is exempt (HMAC-verified).
 app.use(csrfProtection({ allowedOrigins, exemptPaths: ["/webhooks/"] }));

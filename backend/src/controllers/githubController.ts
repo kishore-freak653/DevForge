@@ -49,7 +49,15 @@ function stateCookieOptions(): CookieOptions {
 }
 
 function clientRedirect(res: Response, status: "connected" | "error"): void {
-  const origin = (process.env.CLIENT_ORIGIN || "http://localhost:3000").replace(/\/+$/, "");
+  const configured = String(process.env.CLIENT_ORIGIN || "")
+    .split(",")
+    .map((entry) => entry.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  const localOrigin = configured.find((entry) => entry === "http://localhost:3000");
+  const publicOrigin = configured.find((entry) => entry.startsWith("https://"));
+  const origin = process.env.NODE_ENV === "production"
+    ? (publicOrigin || configured[0] || "http://localhost:3000")
+    : (localOrigin || configured[0] || "http://localhost:3000");
   res.redirect(`${origin}/settings?github=${status}`);
 }
 

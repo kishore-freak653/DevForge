@@ -79,7 +79,7 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
       >
         <ChevronLeft className="h-4 w-4" /> Projects
       </Link>
-      <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="mb-6 flex flex-col gap-4 rounded-2xl border border-zinc-200/80 bg-white p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800/80 dark:bg-zinc-900/50">
         <div className="min-w-0">
           <h1 className="truncate text-2xl font-semibold tracking-tight">{p.name}</h1>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-zinc-500">

@@ -77,7 +77,7 @@ npm run dev                 # http://localhost:3000
 | `ENCRYPTION_KEY` | yes | - | Secret used to encrypt stored variables/tokens (AES-256-GCM) |
 | `PORT` | no | `5000` | HTTP port |
 | `NODE_ENV` | no | `development` | `production` enables secure cookies |
-| `CLIENT_ORIGIN` | no | `http://localhost:3000` | Allowed CORS origin (frontend URL) |
+| `CLIENT_ORIGIN` | no | `http://localhost:3000,https://motorconnect.site` | Comma-separated allowed CORS/CSRF frontend origins |
 | `GITHUB_CLIENT_ID` | for GitHub | - | GitHub OAuth app client ID |
 | `GITHUB_CLIENT_SECRET` | for GitHub | - | GitHub OAuth app client secret |
 | `GITHUB_CALLBACK_URL` | for GitHub | `http://localhost:5000/api/github/callback` | OAuth callback URL |
@@ -105,7 +105,9 @@ A worker process picks the job up and executes it.
   process is enough. To run them separately, set `EMBEDDED_WORKER=false` and start `npm run worker`
   (or `npm run worker:dev` with file watching) next to the API.
 - Docker Compose: the `devforge` service runs the API only (`EMBEDDED_WORKER=false`); the `worker` service
-  executes deploys. Scale with `docker compose up -d --scale worker=3`.
+  executes deploys and is the only service with the read/write Docker socket. API stop requests are
+  forwarded to a worker through PostgreSQL. Scale with `docker compose up -d --scale worker=3`; deployment
+  concurrency is per worker.
 - Jobs are never retried (a half-done deploy must not silently restart). A crashed worker stops sending
   heartbeats, pg-boss fails its job, and the reconciler marks the deployment FAILED.
 - Stop works from any API process: it aborts the run locally, or broadcasts a `deployment.stop` control
@@ -130,6 +132,17 @@ resolve to 127.0.0.1. A service's custom `domain` is routed too and preferred as
 wildcard DNS record and `PROXY_TLS=true` with `ACME_EMAIL` for Let's Encrypt certificates. See
 [infrastructure/README.md](infrastructure/README.md#routing--domains-traefik) for details and the Docker
 socket security tradeoff.
+
+For monorepo `REPO` services, set a repository-relative Dockerfile path and build context (for example
+`backend/Dockerfile` / `backend` or `frontend/Dockerfile` / `frontend`). Per-service Docker build arguments
+are public build-time configuration, separate from environment variables injected at runtime. Never pass
+secrets as build arguments; use encrypted environment variables for runtime secrets. The frontend's
+`NEXT_PUBLIC_API_URL` must be set as a build argument because Next.js embeds it in the browser bundle.
+
+For an isolated staging worker/database/proxy setup, see
+[infrastructure/docker-compose.staging.yml](infrastructure/docker-compose.staging.yml) and the safety notes in
+[infrastructure/README.md](infrastructure/README.md#isolated-staging-infrastructure). Staging ingress binds
+to loopback by default; keep it private or place a VPN/allowlist in front of it.
 
 ## API overview
 

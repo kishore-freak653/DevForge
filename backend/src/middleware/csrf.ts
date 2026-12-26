@@ -58,8 +58,9 @@ function toOrigin(value: unknown): string | null {
 }
 
 /**
- * Build the allowed-origin list from CLIENT_ORIGIN (comma-separated) plus
- * http://localhost:3000 outside production. Invalid entries are dropped.
+ * Build the allowed-origin list from CLIENT_ORIGIN (comma-separated).
+ * Invalid entries are dropped and duplicates are removed. The local origin is
+ * included outside production for local development.
  */
 export function getAllowedOrigins({
   clientOrigin = process.env.CLIENT_ORIGIN,

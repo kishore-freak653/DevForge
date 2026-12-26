@@ -62,6 +62,16 @@ Updates use `PATCH` (partial). `PUT` is accepted as an alias with the same parti
 Webhook POST (enable) response: `{ success, webhook: { autoDeploy, hasWebhook, githubWebhookId, payloadUrl }, manual?, secret?, instructions? }`.
 Webhook GET/DELETE response: `{ success, webhook: { ... } }`.
 
+## Repository service build configuration
+
+`REPO` services accept `dockerfilePath`, `buildContext`, and `buildArgs` in the service create/update body.
+Paths are repository-relative. `buildArgs` is an object of Docker build-argument names to string values,
+for example `{ "NEXT_PUBLIC_API_URL": "https://api.staging.example" }`. It is independent of the encrypted
+environment variables injected into the running container. Build arguments may be recorded in image
+metadata, so secret-like names are rejected and values must be public, non-secret configuration. Use
+environment variables for runtime secrets. The builder redacts configured argument values from captured
+Docker build output.
+
 ## Legacy aliases (deprecated, removed in the next release)
 
 Everything under `/api/project/...` (singular) still works and returns the **new** shapes.

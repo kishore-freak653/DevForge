@@ -19,6 +19,7 @@ export interface BuildService {
   name?: string | null;
   dockerfilePath?: string | null;
   buildContext?: string | null;
+  buildArgs?: unknown;
 }
 
 export interface BuildImageOptions {
@@ -63,6 +64,10 @@ const OWNER_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const REPO_PATTERN = /^[A-Za-z0-9._-]{1,100}$/;
 const BRANCH_PATTERN = /^[A-Za-z0-9._/-]{1,255}$/;
 const SHA_PATTERN = /^[0-9a-fA-F]{7,40}$/;
+export const BUILD_ARG_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const SENSITIVE_BUILD_ARG_NAME_PATTERN = /(secret|password|token|credential|private|passphrase|(?:api|access)[_-]?key|auth)/i;
+const MAX_BUILD_ARGS = 32;
+const MAX_BUILD_ARG_VALUE_LENGTH = 4096;
 
 export class BuildError extends Error {
   constructor(message: string) {
@@ -141,6 +146,48 @@ export function isValidCommitSha(value: unknown): value is string {
   return typeof value === "string" && SHA_PATTERN.test(value);
 }
 
+export function isSafeBuildArgName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    BUILD_ARG_NAME_PATTERN.test(value) &&
+    !SENSITIVE_BUILD_ARG_NAME_PATTERN.test(value)
+  );
+}
+
+/** Build arguments are public build-time configuration, never secret storage. */
+export function normalizeBuildArgs(value: unknown): Record<string, string> {
+  if (value == null) return {};
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new BuildError("Docker build arguments must be a key/value object");
+  }
+
+  const entries = Object.entries(value);
+  if (entries.length > MAX_BUILD_ARGS) throw new BuildError("Too many Docker build arguments");
+
+  const normalized: Record<string, string> = {};
+  for (const [key, argument] of entries) {
+    if (!isSafeBuildArgName(key)) {
+      throw new BuildError("Docker build argument names must be safe and must not identify secrets");
+    }
+    if (
+      typeof argument !== "string" ||
+      argument.length > MAX_BUILD_ARG_VALUE_LENGTH ||
+      /[\x00-\x1f\x7f]/.test(argument)
+    ) {
+      throw new BuildError(`Invalid Docker build argument "${key}"`);
+    }
+    normalized[key] = argument;
+  }
+  return normalized;
+}
+
+export function buildArgArgs(value: unknown): string[] {
+  return Object.entries(normalizeBuildArgs(value)).flatMap(([key, argument]) => [
+    "--build-arg",
+    `${key}=${argument}`,
+  ]);
+}
+
 /** Image tag: devforge/<projectSlug>-<serviceSlug>:<sha12 | deploymentId8>. */
 export function buildImageTag({
   project,
@@ -201,7 +248,7 @@ const truncateLine = (line: string): string =>
   line.length > MAX_LOG_LINE ? `${line.slice(0, MAX_LOG_LINE)}... [truncated]` : line;
 
 function makeRedactor(secrets: unknown[]): Redactor {
-  const list = secrets.filter((s): s is string => typeof s === "string" && s.length >= 4);
+  const list = secrets.filter((s): s is string => typeof s === "string" && s.length > 0);
   return (text: unknown) => {
     let out = String(text ?? "");
     for (const secret of list) out = out.split(secret).join("***");
@@ -331,6 +378,7 @@ export async function buildImage({
   if (!isValidBranch(branch)) throw new BuildError("Invalid GitHub branch on project");
   if (commitSha != null && !isValidCommitSha(commitSha)) throw new BuildError("Invalid commit SHA");
   if (!deployment?.id || !/^[A-Za-z0-9-]+$/.test(deployment.id)) throw new BuildError("Invalid deployment id");
+  const buildArgs = normalizeBuildArgs(service?.buildArgs);
 
   // Serialize log writes so events keep their order.
   let logChain: Promise<unknown> = Promise.resolve();
@@ -351,6 +399,7 @@ export async function buildImage({
     // Basic-auth form) in case git or a remote ever echoes it.
     secrets.push(token, Buffer.from(`x-access-token:${token}`, "utf8").toString("base64"));
   }
+  secrets.push(...Object.values(buildArgs));
   const redact = makeRedactor(secrets);
   // Empty credential.helper resets the helper list so stored/system helpers (e.g. GCM) are neither
   // consulted nor handed the token to store.
@@ -442,7 +491,17 @@ export async function buildImage({
     emit(`Building image ${imageTag}`);
     const build = await runCommand(
       "docker",
-      ["build", "-f", dockerfile, "-t", imageTag, "--label", `devforge.deployment=${deployment.id}`, contextDir],
+      [
+        "build",
+        "-f",
+        dockerfile,
+        "-t",
+        imageTag,
+        "--label",
+        `devforge.deployment=${deployment.id}`,
+        ...buildArgArgs(buildArgs),
+        contextDir,
+      ],
       { cwd: repoDir, onLine: emit, redact, signal, timeoutMs: BUILD_TIMEOUT_MS, env: { DOCKER_BUILDKIT: "1" } },
     );
     checkAbort();

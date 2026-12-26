@@ -7,10 +7,13 @@ import {
   buildGitEnv,
   buildRepoUrl,
   GIT_TOKEN_ENV,
+  buildArgArgs,
   buildImageTag,
+  isSafeBuildArgName,
   isValidBranch,
   isValidOwner,
   isValidRepo,
+  normalizeBuildArgs,
   normalizeRelativePath,
   resolveInside,
   slugify,
@@ -92,6 +95,17 @@ test("buildImageTag uses sha12 or deployment id prefix", () => {
     "devforge/my-project-web-api:abcdef012345",
   );
   assert.equal(buildImageTag({ project, service, deployment, commitSha: null }), "devforge/my-project-web-api:1234abcd");
+});
+
+test("build args allow public values and reject secret-like names or unsafe values", () => {
+  assert.deepEqual(normalizeBuildArgs({ NEXT_PUBLIC_API_URL: "https://api.example.test" }), {
+    NEXT_PUBLIC_API_URL: "https://api.example.test",
+  });
+  assert.deepEqual(buildArgArgs({ NODE_ENV: "production" }), ["--build-arg", "NODE_ENV=production"]);
+  assert.equal(isSafeBuildArgName("NEXT_PUBLIC_API_URL"), true);
+  assert.equal(isSafeBuildArgName("GITHUB_TOKEN"), false);
+  assert.throws(() => normalizeBuildArgs({ DATABASE_PASSWORD: "placeholder" }), /must not identify secrets/);
+  assert.throws(() => normalizeBuildArgs({ PUBLIC_VALUE: "line\nbreak" }), /Invalid Docker build argument/);
 });
 
 test("buildAskpassScript reads the token from env and never embeds it", () => {

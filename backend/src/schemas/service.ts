@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { normalizeRelativePath } from "../services/builder.js";
+import { BUILD_ARG_NAME_PATTERN, isSafeBuildArgName, normalizeRelativePath } from "../services/builder.js";
 import { hasAnyField } from "./common.js";
 
 export const SOURCE_TYPES = ["IMAGE", "REPO"] as const;
@@ -29,6 +29,19 @@ const deploymentStrategy = z
   .trim()
   .min(1, "Deployment strategy cannot be empty");
 const healthCheckEnabled = z.boolean("healthCheckEnabled must be true or false");
+const buildArgs = z
+  .record(
+    z.string().regex(BUILD_ARG_NAME_PATTERN, "Build argument names must be valid Docker argument names"),
+    z
+      .string()
+      .max(4096, "Build argument values must be 4096 characters or fewer")
+      .refine((value) => !/[\x00-\x1f\x7f]/.test(value), "Build argument values cannot contain control characters"),
+  )
+  .refine((args) => Object.keys(args).length <= 32, "At most 32 Docker build arguments are allowed")
+  .refine(
+    (args) => Object.keys(args).every(isSafeBuildArgName),
+    "Build argument names must not identify secrets; use runtime environment variables for secrets",
+  );
 
 /** Case-insensitive, trimmed -> "IMAGE" | "REPO". */
 const sourceType = z.preprocess(
@@ -81,6 +94,7 @@ const buildFields = {
   sourceType: sourceType.optional(),
   dockerfilePath: relativePath("dockerfilePath", { file: true }).optional(),
   buildContext: relativePath("buildContext", { file: false }).optional(),
+  buildArgs: buildArgs.optional(),
   healthCheckPath: healthCheckPath.optional(),
   domain: domain.optional(),
 };

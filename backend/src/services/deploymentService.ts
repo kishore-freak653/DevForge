@@ -2,6 +2,7 @@ import type { Deployment, Prisma, Project } from "@prisma/client";
 import { prisma, type DbClient } from "../lib/prisma.js";
 import { logAudit } from "../lib/audit.js";
 import { errorMessage } from "../lib/errorInfo.js";
+import { normalizeBuildArgs } from "./builder.js";
 import { deploymentLockKey, enqueueDeployment } from "../lib/queue.js";
 import { ACTIVE_STATUSES, EVENT_TYPES, recordEvent, setStatus } from "./deploymentEvents.js";
 
@@ -183,6 +184,7 @@ export async function createAndStartDeployment({
     healthCheckPath: service.healthCheckPath,
     dockerfilePath: service.dockerfilePath,
     buildContext: service.buildContext,
+    buildArgs: normalizeBuildArgs(service.buildArgs),
     domain: service.domain,
   };
   const configSnapshot: Prisma.InputJsonObject = target
